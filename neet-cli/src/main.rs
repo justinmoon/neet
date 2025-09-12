@@ -44,6 +44,9 @@ struct Args {
     /// Custom data directory (can also use NEET_DATA_DIR env var)
     #[arg(long, global = true)]
     data_dir: Option<std::path::PathBuf>,
+    /// Password for key operations (insecure, for testing only)
+    #[arg(long, global = true)]
+    password: Option<String>,
     #[clap(subcommand)]
     command: Command,
 }
@@ -81,6 +84,29 @@ enum Command {
     
     /// Show your npub
     Whoami,
+    
+    // === COMBINED FLOW COMMANDS ===
+    
+    /// Publish and listen (complete receiver flow)
+    ListenFlow {
+        /// Private key (nsec)
+        #[arg(long)]
+        nsec: String,
+        
+        /// Auto-accept all calls
+        #[arg(long)]
+        auto_accept: bool,
+    },
+    
+    /// Lookup and call (complete caller flow)  
+    CallFlow {
+        /// Private key (nsec)
+        #[arg(long)]
+        nsec: String,
+        
+        /// Target npub
+        npub: String,
+    },
     
     // === KEEP THESE EXISTING COMMANDS ===
     
@@ -141,7 +167,10 @@ async fn main() -> anyhow::Result<()> {
                 Keys::generate()
             };
             
-            let password = rpassword::prompt_password("Create password (min 8 chars): ")?;
+            let password = match &args.password {
+                Some(p) => p.clone(),
+                None => rpassword::prompt_password("Create password (min 8 chars): ")?,
+            };
             if password.len() < 8 {
                 return Err(anyhow!("Password must be at least 8 characters"));
             }
@@ -160,7 +189,10 @@ async fn main() -> anyhow::Result<()> {
                 return Err(anyhow!("No keys found. Run 'neet init' first"));
             }
             
-            let password = rpassword::prompt_password("Enter password: ")?;
+            let password = match &args.password {
+                Some(p) => p.clone(),
+                None => rpassword::prompt_password("Enter password: ")?,
+            };
             let keys = storage.load_encrypted(&password)?;
             
             println!("Starting Iroh endpoint...");
@@ -185,7 +217,10 @@ async fn main() -> anyhow::Result<()> {
                 return Err(anyhow!("No keys found. Run 'neet init' first"));
             }
             
-            let password = rpassword::prompt_password("Enter password: ")?;
+            let password = match &args.password {
+                Some(p) => p.clone(),
+                None => rpassword::prompt_password("Enter password: ")?,
+            };
             let keys = storage.load_encrypted(&password)?;
             
             let client = NostrClient::new(keys).await?;
@@ -212,7 +247,10 @@ async fn main() -> anyhow::Result<()> {
                 return Err(anyhow!("No keys found. Run 'neet init' first"));
             }
             
-            let password = rpassword::prompt_password("Enter password: ")?;
+            let password = match &args.password {
+                Some(p) => p.clone(),
+                None => rpassword::prompt_password("Enter password: ")?,
+            };
             let keys = storage.load_encrypted(&password)?;
             let npub = keys.public_key().to_bech32()?;
             
@@ -259,10 +297,90 @@ async fn main() -> anyhow::Result<()> {
                 return Err(anyhow!("No keys found. Run 'neet init' first"));
             }
             
-            let password = rpassword::prompt_password("Enter password: ")?;
+            let password = match &args.password {
+                Some(p) => p.clone(),
+                None => rpassword::prompt_password("Enter password: ")?,
+            };
             let keys = storage.load_encrypted(&password)?;
             
             println!("Your npub: {}", keys.public_key().to_bech32()?);
+        }
+        
+        // === COMBINED FLOW COMMANDS ===
+        
+        Command::ListenFlow { nsec, auto_accept } => {
+            println!("Starting listen flow...");
+            let keys = Keys::parse(nsec)?;
+            println!("Your npub: {}", keys.public_key().to_bech32()?);
+            
+            // First, publish contact info
+            println!("Publishing contact info to Nostr...");
+            let endpoint = net::bind_endpoint().await?;
+            let node_addr = endpoint.node_addr().await?;
+            
+            let client = NostrClient::new(keys.clone()).await?;
+            client.publish_contact(
+                endpoint.node_id(),
+                node_addr.direct_addresses.into_iter().collect(),
+            ).await?;
+            
+            println!("✓ Published contact info");
+            
+            // Then start listening
+            println!("Now listening for calls...");
+            let proto = RtcProtocol::new(endpoint.clone());
+            let _router = Router::builder(endpoint.clone())
+                .accept(RtcProtocol::ALPN, proto.clone())
+                .spawn()
+                .await?;
+            
+            println!("Your node ID: {}", endpoint.node_id());
+            let audio_ctx = AudioContext::new(audio_config).await?;
+            
+            while let Some(conn) = proto.accept().await? {
+                let peer = conn.transport().remote_node_id()?.fmt_short();
+                println!("\\nIncoming call from {}", peer);
+                
+                let accept = if auto_accept {
+                    true
+                } else {
+                    Confirm::new()
+                        .with_prompt("Accept?")
+                        .interact()?
+                };
+                
+                if accept {
+                    handle_connection(audio_ctx.clone(), conn).await;
+                    if !auto_accept {
+                        break;
+                    }
+                } else {
+                    conn.transport().close(0u32.into(), b"rejected");
+                }
+            }
+        }
+        
+        Command::CallFlow { nsec, npub } => {
+            println!("Starting call flow...");
+            let keys = Keys::parse(nsec)?;
+            println!("Your npub: {}", keys.public_key().to_bech32()?);
+            
+            let client = NostrClient::new(keys).await?;
+            
+            println!("Looking up {} on Nostr...", npub);
+            let (node_id, _addrs) = client.lookup_contact(&npub).await?;
+            println!("✓ Found contact ({})", node_id.fmt_short());
+            
+            // Connect and call
+            let endpoint = net::bind_endpoint().await?;
+            let proto = RtcProtocol::new(endpoint);
+            let audio_ctx = AudioContext::new(audio_config).await?;
+            
+            println!("Connecting...");
+            let conn = proto.connect(node_id).await?;
+            println!("✓ Connected! Call in progress...");
+            
+            handle_connection_with_audio_context(audio_ctx, conn).await?;
         }
         
         // === KEEP EXISTING COMMANDS (they still work!) ===

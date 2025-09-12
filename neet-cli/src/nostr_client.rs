@@ -23,33 +23,45 @@ impl NostrClient {
     }
     
     pub async fn publish_contact(&self, node_id: NodeId, addrs: Vec<SocketAddr>) -> Result<()> {
-        let metadata = Metadata::new()
-            .custom_field("neet", serde_json::json!({
-                "version": "0.1.0",
-                "iroh": {
-                    "node_id": node_id.to_string(),
-                    "addrs": addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
-                },
-            }));
+        let neet_data = serde_json::json!({
+            "version": "0.1.0",
+            "iroh": {
+                "node_id": node_id.to_string(),
+                "addrs": addrs.iter().map(|a| a.to_string()).collect::<Vec<_>>(),
+            },
+        });
         
-        self.client.set_metadata(&metadata).await?;
+        println!("Publishing NEET data: {}", serde_json::to_string_pretty(&neet_data)?);
+        
+        let metadata = Metadata::new()
+            .custom_field("neet", neet_data);
+        
+        let event_id = self.client.set_metadata(&metadata).await?;
+        println!("Published metadata event: {:?}", event_id);
+        
         Ok(())
     }
     
     pub async fn lookup_contact(&self, npub: &str) -> Result<(NodeId, Vec<SocketAddr>)> {
+        println!("Looking up contact: {}", npub);
         let pubkey = PublicKey::from_bech32(npub)?;
+        println!("Parsed pubkey: {}", pubkey.to_hex());
         
         let filter = Filter::new()
             .author(pubkey)
             .kind(Kind::Metadata)
             .limit(1);
         
+        println!("Fetching events with filter...");
         let events = self.client.fetch_events(vec![filter], None).await?;
+        println!("Found {} events", events.len());
         
         if let Some(event) = events.first() {
+            println!("Event content: {}", event.content);
             let metadata: Value = serde_json::from_str(&event.content)?;
             
             if let Some(neet) = metadata.get("neet") {
+                println!("Found NEET data: {}", serde_json::to_string_pretty(&neet)?);
                 let node_id = NodeId::from_str(
                     neet["iroh"]["node_id"]
                         .as_str()
@@ -64,8 +76,13 @@ impl NostrClient {
                     .filter_map(|s| s.parse::<SocketAddr>().ok())
                     .collect();
                 
+                println!("Extracted node_id: {}, addrs: {:?}", node_id, addrs);
                 return Ok((node_id, addrs));
+            } else {
+                println!("No 'neet' field found in metadata");
             }
+        } else {
+            println!("No events found for this npub");
         }
         
         Err(anyhow!("Contact not found or no NEET data"))
