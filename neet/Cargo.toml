@@ -1,10 +1,11 @@
 [package]
-name = "callme"
+name = "neet"
 version = "0.1.0"
 edition = "2021"
 repository = { workspace = true }
 license = { workspace = true }
 authors = { workspace = true }
+description = "P2P calling via Nostr"
 
 [dependencies]
 anyhow = "1.0.96"

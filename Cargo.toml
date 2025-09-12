@@ -1,11 +1,11 @@
 
 [workspace]
 resolver = "2"
-members = ["callme", "callme-cli", "callme-egui"]
+members = ["neet", "neet-cli"]
 
 [workspace.package]
-authors = ["Frando <franz@n0.computer>", "n0 team"]
-repository = "https://github.com/n0-computer/callme.git"
+authors = ["Your Name"]
+repository = "https://github.com/justinmoon/neet.git"
 license = "MIT OR Apache-2.0"
 
 [patch.crates-io]
